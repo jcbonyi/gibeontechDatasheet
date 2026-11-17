@@ -53,8 +53,9 @@ export async function POST(
     ) as unknown as DatasheetFormData;
 
     let datasheet = null;
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const serialNo = await allocateNextSerialNo();
+    let lastSerial = '';
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const serialNo = await allocateNextSerialNo(lastSerial || undefined);
       const denorm = extractDenormalizedFields(formData as unknown as Record<string, unknown>, serialNo);
       try {
         datasheet = await insertDatasheetRecord({
@@ -82,7 +83,8 @@ export async function POST(
         });
         break;
       } catch (err) {
-        if (!isDuplicateSerialError(err) || attempt === 4) throw err;
+        if (!isDuplicateSerialError(err) || attempt === 7) throw err;
+        lastSerial = serialNo;
       }
     }
 

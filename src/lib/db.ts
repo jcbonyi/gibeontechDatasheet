@@ -1342,55 +1342,93 @@ export async function getDatasheetById(id: number): Promise<DbDatasheet | null> 
   return { ...row, status: normalizeStatus(row.status), done_by: row.done_by ?? null };
 }
 
-function maxSerialSuffix(prefix: string, serials: string[]): number {
-  return serials.reduce((highest, serialNo) => {
-    if (!serialNo.startsWith(prefix)) return highest;
-    const num = Number(serialNo.slice(prefix.length));
-    return Number.isFinite(num) ? Math.max(highest, num) : highest;
-  }, 0);
+function serialSuffixNumber(prefix: string, serialNo: string): number {
+  if (!serialNo.startsWith(prefix)) return 0;
+  const num = Number(serialNo.slice(prefix.length));
+  return Number.isFinite(num) ? num : 0;
 }
 
-export async function allocateNextSerialNo(): Promise<string> {
+function maxSerialSuffix(prefix: string, serials: string[]): number {
+  return serials.reduce(
+    (highest, serialNo) => Math.max(highest, serialSuffixNumber(prefix, serialNo)),
+    0,
+  );
+}
+
+function formatSerial(prefix: string, n: number): string {
+  const width = Math.max(4, String(n).length);
+  return `${prefix}${String(n).padStart(width, '0')}`;
+}
+
+/**
+ * Allocate next DS-YYYY-#### serial.
+ * @param afterSerial When a concurrent insert collided, pass that serial so the next
+ * attempt is forced strictly higher even if a stale read repeats the same max.
+ */
+export async function allocateNextSerialNo(afterSerial?: string): Promise<string> {
   await ensureDb();
   const year = new Date().getFullYear();
   const prefix = `DS-${year}-`;
+  const floor = afterSerial ? serialSuffixNumber(prefix, afterSerial) : 0;
 
   if (useSupabase) {
     const client = getSupabaseAdmin();
     if (!client) throw new Error('Supabase client not initialized');
+    // Order + limit 1 — do NOT select all rows (PostgREST page cap ~1000 hid the true max).
     const { data, error } = await client
       .from('datasheets')
       .select('serial_no')
-      .like('serial_no', `${prefix}%`);
+      .like('serial_no', `${prefix}%`)
+      .order('serial_no', { ascending: false })
+      .limit(1);
     if (error) throw new Error(error.message);
-    const next = maxSerialSuffix(prefix, (data || []).map((row) => row.serial_no)) + 1;
-    return `${prefix}${String(next).padStart(4, '0')}`;
+    const highest = maxSerialSuffix(
+      prefix,
+      (data || []).map((row) => row.serial_no as string),
+    );
+    return formatSerial(prefix, Math.max(highest, floor) + 1);
   }
 
   if (useJson && jsonStore) {
-    const next =
-      maxSerialSuffix(
-        prefix,
-        jsonStore.datasheets.map((d) => d.serial_no),
-      ) + 1;
-    return `${prefix}${String(next).padStart(4, '0')}`;
+    const highest = maxSerialSuffix(
+      prefix,
+      jsonStore.datasheets.map((d) => d.serial_no),
+    );
+    return formatSerial(prefix, Math.max(highest, floor) + 1);
   }
 
   if (!pool) throw new Error(dbConfigError());
 
   const result = await pool.query<{ serial_no: string }>(
-    'SELECT serial_no FROM datasheets WHERE serial_no LIKE $1',
+    `SELECT serial_no FROM datasheets
+     WHERE serial_no LIKE $1
+     ORDER BY serial_no DESC
+     LIMIT 1`,
     [`${prefix}%`],
   );
-  const next = maxSerialSuffix(prefix, result.rows.map((row) => row.serial_no)) + 1;
-  return `${prefix}${String(next).padStart(4, '0')}`;
+  const highest = maxSerialSuffix(
+    prefix,
+    result.rows.map((row) => row.serial_no),
+  );
+  return formatSerial(prefix, Math.max(highest, floor) + 1);
 }
 
 export function isDuplicateSerialError(err: unknown): boolean {
+  if (!err) return false;
+  const message =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'object' && err && 'message' in err
+        ? String((err as { message: unknown }).message)
+        : String(err);
+  const code =
+    typeof err === 'object' && err && 'code' in err
+      ? String((err as { code: unknown }).code)
+      : '';
   return (
-    err instanceof Error &&
-    (err.message.includes('datasheets_serial_no_key') ||
-      err.message.includes('duplicate key value violates unique constraint'))
+    code === '23505' ||
+    message.includes('datasheets_serial_no_key') ||
+    message.includes('duplicate key value violates unique constraint')
   );
 }
 
@@ -1438,7 +1476,11 @@ export async function insertDatasheetRecord(
       })
       .select()
       .single();
-    if (error) throw new Error(error.message);
+    if (error) {
+      const wrapped = new Error(error.message || 'Failed to insert datasheet');
+      (wrapped as Error & { code?: string }).code = error.code;
+      throw wrapped;
+    }
     return data as DbDatasheet;
   }
 

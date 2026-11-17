@@ -32,8 +32,9 @@ export async function POST(
     );
 
     let datasheet = null;
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const serialNo = await allocateNextSerialNo();
+    let lastSerial = '';
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const serialNo = await allocateNextSerialNo(lastSerial || undefined);
       try {
         datasheet = await insertDatasheetRecord({
           serial_no: serialNo,
@@ -60,7 +61,8 @@ export async function POST(
         });
         break;
       } catch (err) {
-        if (!isDuplicateSerialError(err) || attempt === 4) throw err;
+        if (!isDuplicateSerialError(err) || attempt === 7) throw err;
+        lastSerial = serialNo;
       }
     }
 
