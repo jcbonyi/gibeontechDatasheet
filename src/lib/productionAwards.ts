@@ -232,7 +232,7 @@ export function buildMonthlyAwards(
       const max = Math.max(...scores);
       return { hist: hist[2], min, swing: Math.round((max - min) * 10) / 10, scores };
     })
-    .filter((r) => r.min >= 80);
+    .filter((r) => r.min >= 75);
 
   const mostConsistent = winnersBy(
     consistent.map((r) => ({
@@ -343,11 +343,11 @@ export function buildMonthlyAwards(
     {
       id: 'most-consistent',
       title: 'Most consistent',
-      rule: 'Lowest swing in target attainment across 3 months, and at least 80% in each month',
+      rule: 'Lowest swing in target attainment across 3 months, and at least 75% of target in each month',
       winners: mostConsistent,
       emptyReason: mostConsistent.length
         ? null
-        : 'No one stayed at or above 80% in each of the last 3 months.',
+        : 'No one stayed at or above 75% in each of the last 3 months.',
     },
     {
       id: 'best-turnaround',
