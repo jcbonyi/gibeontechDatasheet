@@ -42,6 +42,7 @@ export type MonthlyAward = {
 export type MonthlyAwardsResult = {
   periodKey: string;
   monthLabel: string;
+  scoredMonthLabel: string;
   fromDate: string;
   toDate: string;
   awards: MonthlyAward[];
@@ -63,9 +64,9 @@ function iso(d: Date): string {
   ].join('-');
 }
 
-function monthBounds(year: number, month0: number, asOf: Date) {
+function monthBounds(year: number, month0: number, asOf: Date, fullMonth = false) {
   const from = new Date(year, month0, 1);
-  const current = year === asOf.getFullYear() && month0 === asOf.getMonth();
+  const current = !fullMonth && year === asOf.getFullYear() && month0 === asOf.getMonth();
   const to = current ? asOf : new Date(year, month0 + 1, 0);
   return {
     key: `${year}-${String(month0 + 1).padStart(2, '0')}`,
@@ -82,15 +83,18 @@ export function resolveAwardMonths(periodKey?: string | null, asOf = new Date())
     y = Number(periodKey.slice(0, 4));
     m = Number(periodKey.slice(5, 7)) - 1;
   }
-  const months = [2, 1, 0].map((back) => {
+  // Rewards use completed months only. The award month itself is excluded.
+  const priorWindow = [3, 2, 1].map((back) => {
     const d = new Date(y, m - back, 1);
-    return monthBounds(d.getFullYear(), d.getMonth(), asOf);
+    return monthBounds(d.getFullYear(), d.getMonth(), asOf, true);
   });
+  const priorMonth = priorWindow[2];
   return {
     selected: monthBounds(y, m, asOf),
-    window: months,
-    loadFrom: months[0].fromDate,
-    loadTo: monthBounds(y, m, asOf).toDate,
+    priorMonth,
+    priorWindow,
+    loadFrom: priorWindow[0].fromDate,
+    loadTo: priorMonth.toDate,
   };
 }
 
@@ -106,11 +110,36 @@ function matchesPerson(
   return nameMatchesKpiPerson(name, target);
 }
 
+function doneAttainment(target: IndividualMonthlyKpiTarget, doneAmount: number): number {
+  return target.targetAmount > 0 ? (doneAmount / target.targetAmount) * 100 : 0;
+}
+
+function seenAttainment(target: IndividualMonthlyKpiTarget, seenJobs: number): number | null {
+  if (target.targetSeen == null || target.targetSeen <= 0) return null;
+  return (seenJobs / target.targetSeen) * 100;
+}
+
 function attainmentFor(target: IndividualMonthlyKpiTarget, doneAmount: number, seenJobs: number): number {
-  const valuePct = target.targetAmount > 0 ? (doneAmount / target.targetAmount) * 100 : 0;
-  if (target.targetSeen == null || target.targetSeen <= 0) return valuePct;
-  const seenPct = (seenJobs / target.targetSeen) * 100;
+  const valuePct = doneAttainment(target, doneAmount);
+  const seenPct = seenAttainment(target, seenJobs);
+  if (seenPct == null) return valuePct;
   return (valuePct + seenPct) / 2;
+}
+
+function round1(n: number): number {
+  return Math.round(n * 10) / 10;
+}
+
+function trackSwing(scores: number[]) {
+  const rounded = scores.map(round1);
+  const min = Math.min(...rounded);
+  const max = Math.max(...rounded);
+  return {
+    min,
+    swing: round1(max - min),
+    scores: rounded,
+    qualifies: min >= 75,
+  };
 }
 
 function personMonth(
@@ -172,36 +201,39 @@ export function buildMonthlyAwards(
 ): MonthlyAwardsResult {
   const months = resolveAwardMonths(periodKey, asOf);
   const selected = months.selected;
+  const priorMonth = months.priorMonth;
   const roster = INDIVIDUAL_MONTHLY_KPI_TARGETS;
 
-  const current = roster.map((t) => personMonth(t, production, selected.fromDate, selected.toDate));
+  const previous = roster.map((t) =>
+    personMonth(t, production, priorMonth.fromDate, priorMonth.toDate),
+  );
 
   const topProducer = winnersBy(
-    current
+    previous
       .filter((p) => p.doneAmount > 0)
       .map((p) => ({
         key: p.target.key,
         label: p.target.label,
         score: p.doneAmount,
-        detail: `${formatMoney(p.doneAmount)} · ${p.doneJobs} job${p.doneJobs === 1 ? '' : 's'}`,
+        detail: `${priorMonth.label} · ${formatMoney(p.doneAmount)} · ${p.doneJobs} job${p.doneJobs === 1 ? '' : 's'}`,
       })),
     'high',
   );
 
   const topSeen = winnersBy(
-    current
+    previous
       .filter((p) => p.seenJobs > 0)
       .map((p) => ({
         key: p.target.key,
         label: p.target.label,
         score: p.seenJobs,
-        detail: `${p.seenJobs} instruction${p.seenJobs === 1 ? '' : 's'} seen`,
+        detail: `${priorMonth.label} · ${p.seenJobs} instruction${p.seenJobs === 1 ? '' : 's'} seen`,
       })),
     'high',
   );
 
   const histories = roster.map((t) =>
-    months.window.map((m) => personMonth(t, production, m.fromDate, m.toDate)),
+    months.priorWindow.map((m) => personMonth(t, production, m.fromDate, m.toDate)),
   );
 
   const improved = histories
@@ -220,26 +252,52 @@ export function buildMonthlyAwards(
       key: r.hist.target.key,
       label: r.hist.target.label,
       score: r.gain,
-      detail: `+${r.gain} pts · now ${r.hist.attainment}% vs prior avg ${Math.round(r.baseline * 10) / 10}%`,
+      detail: `+${r.gain} pts · ${priorMonth.label} ${r.hist.attainment}% vs prior avg ${Math.round(r.baseline * 10) / 10}%`,
     })),
     'high',
   );
 
-  const consistent = histories
+  const consistencyHistories = histories;
+  const consistencyLabels = months.priorWindow.map((m) =>
+    new Date(`${m.fromDate}T00:00:00`).toLocaleString('en-GB', { month: 'short' }),
+  );
+
+  const consistent = consistencyHistories
     .map((hist) => {
-      const scores = hist.map((h) => h.attainment);
-      const min = Math.min(...scores);
-      const max = Math.max(...scores);
-      return { hist: hist[2], min, swing: Math.round((max - min) * 10) / 10, scores };
+      const target = hist[0].target;
+      const done = trackSwing(hist.map((h) => doneAttainment(target, h.doneAmount)));
+      const seenScores = hist.map((h) => seenAttainment(target, h.seenJobs));
+      const seen =
+        seenScores[0] != null ? trackSwing(seenScores.map((s) => s as number)) : null;
+      const tracks = [
+        done.qualifies ? { name: 'Done', scores: done.scores, swing: done.swing } : null,
+        seen?.qualifies ? { name: 'Seen', scores: seen.scores, swing: seen.swing } : null,
+      ].filter((t): t is { name: string; scores: number[]; swing: number } => t != null);
+      if (!tracks.length) return null;
+      const bestSwing = Math.min(...tracks.map((t) => t.swing));
+      const best = tracks.filter((t) => t.swing === bestSwing);
+      const names = best.map((t) => t.name).join(' and ');
+      const scoreText = best
+        .map((t) => {
+          const monthsText = t.scores.map((s, i) => `${consistencyLabels[i]} ${s}%`).join(' / ');
+          return best.length > 1 ? `${t.name} ${monthsText}` : monthsText;
+        })
+        .join(' · ');
+      return {
+        key: target.key,
+        label: target.label,
+        swing: bestSwing,
+        detail: `${names} · Swing ${bestSwing} pts · ${scoreText}`,
+      };
     })
-    .filter((r) => r.min >= 75);
+    .filter((r): r is NonNullable<typeof r> => r != null);
 
   const mostConsistent = winnersBy(
     consistent.map((r) => ({
-      key: r.hist.target.key,
-      label: r.hist.target.label,
+      key: r.key,
+      label: r.label,
       score: r.swing,
-      detail: `Swing ${r.swing} pts · ${r.scores.map((s) => `${s}%`).join(' / ')}`,
+      detail: r.detail,
     })),
     'low',
   );
@@ -259,7 +317,7 @@ export function buildMonthlyAwards(
     let within = 0;
     for (const r of production) {
       if (r.status === 'cancelled') continue;
-      if (!inRange(String(r.production_date || ''), selected.fromDate, selected.toDate)) continue;
+      if (!inRange(String(r.production_date || ''), priorMonth.fromDate, priorMonth.toDate)) continue;
       if (!matchesPerson(r.done_by_name, t)) continue;
       const reg = normalizeRegNoKey(r.registration_number);
       const options = instructionIndex.get(reg) || [];
@@ -284,7 +342,7 @@ export function buildMonthlyAwards(
         key: p.target.key,
         label: p.target.label,
         score: p.rate,
-        detail: `${p.rate}% within ${SLA_DAYS} days · ${p.within}/${p.matched} matched files`,
+        detail: `${priorMonth.label} · ${p.rate}% within ${SLA_DAYS} days · ${p.within}/${p.matched} matched files`,
       })),
     'high',
   );
@@ -296,8 +354,11 @@ export function buildMonthlyAwards(
       const status = normalizeStatus(String(ds.status || ''));
       if (!isOpenStatus(status)) continue;
       if (!matchesPerson(ds.assigned_to_name, t)) continue;
+      const instructed = String(ds.date_of_instruction || '').slice(0, 10);
+      if (instructed && instructed > priorMonth.toDate) continue;
       pending += 1;
-      if (ds.is_overdue) overdue += 1;
+      const age = instructed ? daysBetween(instructed, priorMonth.toDate) : null;
+      if (age != null && age > SLA_DAYS) overdue += 1;
     }
     return { target: t, pending, overdue };
   });
@@ -312,7 +373,7 @@ export function buildMonthlyAwards(
       .map((q) => ({
         key: q.target.key,
         label: q.target.label,
-        detail: `${q.pending} pending · ${q.overdue} overdue`,
+        detail: `${q.pending} pending · ${q.overdue} overdue · as at ${priorMonth.label}`,
       }));
   })();
 
@@ -320,21 +381,21 @@ export function buildMonthlyAwards(
     {
       id: 'top-producer',
       title: 'Top producer',
-      rule: 'Highest Done By value this month',
+      rule: `Highest Done By value in ${priorMonth.label}`,
       winners: topProducer,
-      emptyReason: topProducer.length ? null : 'No Done By production in this month.',
+      emptyReason: topProducer.length ? null : `No Done By production in ${priorMonth.label}.`,
     },
     {
       id: 'top-seen',
       title: 'Top Seen',
-      rule: 'Highest Seen By count this month',
+      rule: `Highest Seen By count in ${priorMonth.label}`,
       winners: topSeen,
-      emptyReason: topSeen.length ? null : 'No Seen By production in this month.',
+      emptyReason: topSeen.length ? null : `No Seen By production in ${priorMonth.label}.`,
     },
     {
       id: 'most-improved',
       title: 'Most improved',
-      rule: 'Largest rise in target attainment over the last 3 months, with a minimum prior baseline',
+      rule: `Largest rise in target attainment in ${priorMonth.label}, compared with the average of the two months before it, with a minimum prior baseline`,
       winners: mostImproved,
       emptyReason: mostImproved.length
         ? null
@@ -343,25 +404,25 @@ export function buildMonthlyAwards(
     {
       id: 'most-consistent',
       title: 'Most consistent',
-      rule: 'Lowest swing in target attainment across 3 months, and at least 75% of target in each month',
+      rule: 'Lowest swing in Seen or Done target attainment across the 3 months before this award month, and at least 75% of that target in each month',
       winners: mostConsistent,
       emptyReason: mostConsistent.length
         ? null
-        : 'No one stayed at or above 75% in each of the last 3 months.',
+        : 'No one stayed at or above 75% of Seen or Done target in each of the 3 months before this award month.',
     },
     {
       id: 'best-turnaround',
       title: 'Best turnaround',
-      rule: `Highest share of Done By files closed within the ${SLA_DAYS}-day SLA, minimum 5 matched files`,
+      rule: `Highest share of ${priorMonth.label} Done By files closed within the ${SLA_DAYS}-day SLA, minimum 5 matched files`,
       winners: bestTurnaround,
       emptyReason: bestTurnaround.length
         ? null
-        : 'No one has at least 5 Done By files matched to an instruction date.',
+        : `No one has at least 5 Done By files from ${priorMonth.label} matched to an instruction date.`,
     },
     {
       id: 'cleanest-queue',
       title: 'Cleanest queue',
-      rule: 'Lowest open tasks assigned now; ties go to fewer overdue tasks',
+      rule: `Lowest still-open tasks instructed by the end of ${priorMonth.label}; ties go to fewer overdue tasks as at that month end`,
       winners: cleanest,
       emptyReason: cleanest.length ? null : 'No assigned queue data.',
     },
@@ -370,8 +431,9 @@ export function buildMonthlyAwards(
   return {
     periodKey: selected.key,
     monthLabel: selected.label,
-    fromDate: selected.fromDate,
-    toDate: selected.toDate,
+    scoredMonthLabel: priorMonth.label,
+    fromDate: months.priorWindow[0].fromDate,
+    toDate: priorMonth.toDate,
     awards,
   };
 }

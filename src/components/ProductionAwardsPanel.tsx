@@ -7,6 +7,7 @@ import type { MonthlyAward } from '@/lib/productionAwards';
 type AwardsPayload = {
   periodKey: string;
   monthLabel: string;
+  scoredMonthLabel?: string;
   awards: MonthlyAward[];
   periods?: { key: string; label: string }[];
 };
@@ -50,7 +51,8 @@ export function ProductionAwardsPanel({ refreshKey }: { refreshKey: number }) {
             Monthly awards
           </h2>
           <p className="mt-0.5 text-xs text-slate-500">
-            {data?.monthLabel || 'This month'} · recognition beyond production value alone
+            {data?.monthLabel || 'This month'}
+            {data?.scoredMonthLabel ? ` · scored on ${data.scoredMonthLabel} and earlier completed months` : ' · completed months only'}
           </p>
         </div>
         <label className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
