@@ -56,6 +56,7 @@ import {
   type DatasheetDrillEntry,
   type ProductionDrillEntry,
 } from '@/lib/productionDashboardDrillDown';
+import { ProductionAwardsPanel } from '@/components/ProductionAwardsPanel';
 import {
   ProductionDashboardDetailModal,
   type DashboardDetailModalState,
@@ -316,6 +317,7 @@ export function ProductionDashboard() {
   const [comparePerson, setComparePerson] = useState('');
   const [compareInsurer, setCompareInsurer] = useState('');
   const [compareInstructedBy, setCompareInstructedBy] = useState('');
+  const [awardsRefreshKey, setAwardsRefreshKey] = useState(0);
 
   const chartRange = useMemo(() => resolveChartPeriodRange(chartPeriod), [chartPeriod]);
 
@@ -454,6 +456,7 @@ export function ProductionDashboard() {
     loadOverview();
     loadCharts();
     loadCompare();
+    setAwardsRefreshKey((n) => n + 1);
   };
 
   const k = summary?.kpis;
@@ -906,6 +909,8 @@ export function ProductionDashboard() {
               </Link>
             </div>
           </section>
+
+          <ProductionAwardsPanel refreshKey={awardsRefreshKey} />
 
           {(summary.targets.daily || summary.targets.weekly || summary.targets.monthly) && (
             <div className="section-card mb-6 !p-4 sm:!p-5">
